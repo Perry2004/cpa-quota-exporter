@@ -4,11 +4,123 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"net/url"
+	"path"
 	"strings"
 )
 
+const (
+	openCodeUsageURL  = "https://opencode.ai/inference/go/v1/usage"
+	openCodeUserAgent = "opencode/latest/2.6.7/cli"
+)
+
 var errQuota = errors.New("quota unavailable")
+
+type openAIKeyEntry struct {
+	APIKey   string `json:"api-key"`
+	Disabled bool   `json:"disabled"`
+}
+
+type openAICompatEntry struct {
+	Name          string           `json:"name"`
+	BaseURL       string           `json:"base-url"`
+	APIKey        string           `json:"api-key"`
+	Disabled      bool             `json:"disabled"`
+	Keys          []openAIKeyEntry `json:"keys"`
+	APIKeyEntries []openAIKeyEntry `json:"api-key-entries"`
+}
+
+func isOpenCodeGoURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return false
+	}
+	if !strings.EqualFold(u.Hostname(), "opencode.ai") {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	for _, seg := range strings.Split(strings.Trim(path.Clean(u.Path), "/"), "/") {
+		if seg == "go" {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *exporter) openCodeAPIKeys(ctx context.Context) []string {
+	var cfg struct {
+		APIKeys struct {
+			OpenAICompatibility []openAICompatEntry `json:"openai-compatibility"`
+		} `json:"api-keys"`
+	}
+	if err := e.request(ctx, "GET", "/v8/management/config", nil, &cfg); err != nil {
+		return nil
+	}
+	var keys []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	for _, entry := range cfg.APIKeys.OpenAICompatibility {
+		if entry.Disabled || !isOpenCodeGoURL(entry.BaseURL) {
+			continue
+		}
+		add(entry.APIKey)
+		for _, sub := range entry.Keys {
+			if !sub.Disabled {
+				add(sub.APIKey)
+			}
+		}
+		for _, sub := range entry.APIKeyEntries {
+			if !sub.Disabled {
+				add(sub.APIKey)
+			}
+		}
+	}
+	return keys
+}
+
+func (e *exporter) fetchOpenCodeQuota(ctx context.Context, apiKey string) (quotaData, error) {
+	if apiKey == "" {
+		return quotaData{}, errQuota
+	}
+	target := e.openCodeUsageURL
+	if target == "" {
+		target = openCodeUsageURL
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+	if err != nil {
+		return quotaData{}, errQuota
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", openCodeUserAgent)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return quotaData{}, errQuota
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return quotaData{}, errQuota
+	}
+	var data object
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&data); err != nil || data == nil {
+		return quotaData{}, errQuota
+	}
+	return parseQuota("opencode", data)
+}
 
 func normalizeProvider(p string) string {
 	p = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), "_", "-"))

@@ -53,21 +53,23 @@ type accountResult struct {
 }
 
 type exporter struct {
-	base, key string
-	client    *http.Client
-	mu        sync.Mutex
-	updated   time.Time
-	body      string
-	status    int
+	base, key        string
+	openCodeUsageURL string
+	client           *http.Client
+	mu               sync.Mutex
+	updated          time.Time
+	body             string
+	status           int
 }
 
 func newExporter(base, key string) *exporter {
 	return &exporter{
-		base: base,
-		key:  key,
+		base:             base,
+		key:              key,
+		openCodeUsageURL: openCodeUsageURL,
 		client: &http.Client{
 			Timeout: 8 * time.Second,
-			// Never forward the management credential to a redirect target.
+			// Never forward credentials to a redirect target.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -117,10 +119,14 @@ func (e *exporter) request(ctx context.Context, method, path string, input, outp
 	return json.NewDecoder(resp.Body).Decode(output)
 }
 
-func (e *exporter) alias(c credential) string {
+func (e *exporter) aliasFor(provider, id string) string {
 	mac := hmac.New(sha256.New, []byte(e.key))
-	_, _ = io.WriteString(mac, c.Provider+":"+c.Index)
-	return fmt.Sprintf("%s-%x", c.Provider, mac.Sum(nil)[:8])
+	_, _ = io.WriteString(mac, provider+":"+id)
+	return fmt.Sprintf("%s-%x", provider, mac.Sum(nil)[:8])
+}
+
+func (e *exporter) alias(c credential) string {
+	return e.aliasFor(c.Provider, c.Index)
 }
 
 func (e *exporter) collect(ctx context.Context) (string, int) {
@@ -141,7 +147,8 @@ func (e *exporter) collect(ctx context.Context) (string, int) {
 		}
 		accounts = append(accounts, c)
 	}
-	results := make([]accountResult, len(accounts))
+	openCodeKeys := e.openCodeAPIKeys(ctx)
+	results := make([]accountResult, len(accounts)+len(openCodeKeys))
 	var wg sync.WaitGroup
 	// Bound concurrent provider requests to four; the handler coalesces scrapes.
 	limit := make(chan struct{}, 4)
@@ -153,6 +160,17 @@ func (e *exporter) collect(ctx context.Context) (string, int) {
 			defer func() { <-limit }()
 			q, err := e.fetchQuota(ctx, c)
 			results[i] = accountResult{c.Provider, e.alias(c), q, err == nil}
+		}()
+	}
+	for i, apiKey := range openCodeKeys {
+		idx := len(accounts) + i
+		limit <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-limit }()
+			q, err := e.fetchOpenCodeQuota(ctx, apiKey)
+			results[idx] = accountResult{"opencode", e.aliasFor("opencode", apiKey), q, err == nil}
 		}()
 	}
 	wg.Wait()

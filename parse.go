@@ -100,7 +100,7 @@ func timestamp(v any) int64 {
 	return 0
 }
 func resetTime(o object) int64 {
-	if t := timestamp(field(o, "reset_at", "resetAt", "resets_at", "reset_time", "resetTime")); t > 0 {
+	if t := timestamp(field(o, "reset_at", "resetAt", "resets_at", "resetsAt", "reset_time", "resetTime")); t > 0 {
 		return t
 	}
 	if n := number(field(o, "reset_after_seconds", "resetAfterSeconds", "reset_in", "resetIn", "ttl")); n != nil && *n >= 0 && *n < 1e9 {
@@ -255,6 +255,15 @@ func parseQuota(provider string, o object) (quotaData, error) {
 			}
 		}
 		d.value("prepaid_balance", "USD_cents", field(c, "prepaidBalance", "prepaid_balance"))
+	case "opencode":
+		usage := obj(o["usage"])
+		for _, window := range []string{"rolling", "weekly", "monthly"} {
+			w := obj(usage[window])
+			if w == nil {
+				continue
+			}
+			d.add("standard", window, fraction(w["percent"], 100, true), resetTime(w))
+		}
 	default: // Antigravity and CPA's normalized plugin quota contract.
 		for i, raw := range array(o["groups"]) {
 			group := obj(raw)
