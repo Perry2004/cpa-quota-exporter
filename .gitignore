@@ -34,3 +34,10 @@ go.work.sum
 
 # Local build
 /cpa-quota-exporter
+
+# Web dashboard
+web/node_modules/
+web/dist/
+web/*.local
+web/.env.*
+

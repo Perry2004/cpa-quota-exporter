@@ -12,20 +12,43 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BINARY: cpa-quota-exporter-${{ github.ref_name }}-linux
+      WEB_ARCHIVE: cpa-quota-exporter-${{ github.ref_name }}-web.tar.gz
     steps:
       - uses: actions/checkout@v7.0.1
+
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
       - name: Build Linux binaries
         run: |
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$BINARY-$arch" .
           done
-          sha256sum "$BINARY-amd64" "$BINARY-arm64" > checksums.txt
+
+      - name: Build and pack web dashboard
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web check
+          VITE_BASE_PATH=/quota/ pnpm --dir web build
+          tar -C web/dist -czf "$WEB_ARCHIVE" .
+
+      - name: Generate checksums
+        run: sha256sum "$BINARY-amd64" "$BINARY-arm64" "$WEB_ARCHIVE" > checksums.txt
+
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release upload "$GITHUB_REF_NAME"
-          "$BINARY-amd64" "$BINARY-arm64" checksums.txt
+          "$BINARY-amd64" "$BINARY-arm64" "$WEB_ARCHIVE" checksums.txt
