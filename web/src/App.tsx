@@ -1,4 +1,9 @@
-import { AlertCircleIcon, RefreshIcon } from '@hugeicons/core-free-icons';
+import {
+	AlertCircleIcon,
+	Moon02Icon,
+	RefreshIcon,
+	Sun01Icon,
+} from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccountCard } from '@/components/AccountCard';
@@ -15,6 +20,23 @@ import { cn } from '@/lib/utils';
 
 const METRICS_URL = import.meta.env.VITE_METRICS_URL || '/metrics';
 const AUTO_REFRESH_MS = 60_000;
+const THEME_STORAGE_KEY = 'theme';
+const DARK_QUERY = '(prefers-color-scheme: dark)';
+
+type Theme = 'light' | 'dark';
+
+function readStoredTheme(): Theme | null {
+	try {
+		const value = window.localStorage.getItem(THEME_STORAGE_KEY);
+		return value === 'light' || value === 'dark' ? value : null;
+	} catch {
+		return null;
+	}
+}
+
+function getSystemTheme(): Theme {
+	return window.matchMedia(DARK_QUERY).matches ? 'dark' : 'light';
+}
 
 async function loadMetrics(signal: AbortSignal): Promise<ParsedMetrics> {
 	const response = await fetch(METRICS_URL, {
@@ -68,6 +90,33 @@ export default function App() {
 	const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 	const [autoRefresh, setAutoRefresh] = useState(true);
 	const [nowMs, setNowMs] = useState(() => Date.now());
+	const [themeOverride, setThemeOverride] = useState<Theme | null>(
+		readStoredTheme,
+	);
+	const [systemTheme, setSystemTheme] = useState<Theme>(getSystemTheme);
+
+	const theme: Theme = themeOverride ?? systemTheme;
+
+	useEffect(() => {
+		const mql = window.matchMedia(DARK_QUERY);
+		const onChange = (event: MediaQueryListEvent) => {
+			setSystemTheme(event.matches ? 'dark' : 'light');
+		};
+		mql.addEventListener('change', onChange);
+		return () => mql.removeEventListener('change', onChange);
+	}, []);
+
+	useEffect(() => {
+		document.documentElement.classList.toggle('dark', theme === 'dark');
+	}, [theme]);
+
+	const toggleTheme = useCallback(() => {
+		const next: Theme = theme === 'dark' ? 'light' : 'dark';
+		setThemeOverride(next);
+		try {
+			window.localStorage.setItem(THEME_STORAGE_KEY, next);
+		} catch {}
+	}, [theme]);
 
 	const abortRef = useRef<AbortController | null>(null);
 
@@ -202,6 +251,28 @@ export default function App() {
 								Auto-refresh (60s)
 							</Label>
 						</div>
+
+						<Button
+							variant="outline"
+							size="icon-sm"
+							onClick={toggleTheme}
+							aria-label={
+								theme === 'dark'
+									? 'Switch to light mode'
+									: 'Switch to dark mode'
+							}
+							title={
+								theme === 'dark'
+									? 'Switch to light mode'
+									: 'Switch to dark mode'
+							}
+						>
+							<HugeiconsIcon
+								icon={theme === 'dark' ? Sun01Icon : Moon02Icon}
+								strokeWidth={2}
+								className="size-4"
+							/>
+						</Button>
 
 						<Button size="sm" onClick={handleRefresh} disabled={isLoading}>
 							<HugeiconsIcon
